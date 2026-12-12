@@ -129,6 +129,10 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
+.local/
+conta_azul_mais/chrome/
 .venv
 env/
 venv/
