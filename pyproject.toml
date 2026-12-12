@@ -1,0 +1,43 @@
+[project]
+name = 'conta-azul-mais-scraping'
+version = '0.1.0'
+description = 'A standalone Conta Azul Mais report scraper using Playwright, Requests and Polars.'
+readme = 'README.md'
+requires-python = '>=3.12'
+dependencies = [
+    'fastexcel>=0.12,<1',
+    'playwright>=1.40,<2',
+    'polars>=1.0,<3',
+    'python-dotenv>=1.0,<2',
+    'requests>=2.31,<3',
+    'sqlalchemy>=2.0,<3',
+    'tzdata>=2024.1',
+]
+
+[dependency-groups]
+dev = [
+    'openpyxl>=3.1,<4',
+    'pandas>=2,<4',
+    'pytest>=8,<10',
+    'ruff>=0.17.7,<0.18',
+    'xlsxwriter>=3,<4',
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = 'py312'
+extend-exclude = ['.local']
+
+[tool.ruff.lint]
+select = ['E4', 'E7', 'E9', 'F', 'Q000', 'Q002']
+
+[tool.ruff.lint.flake8-quotes]
+inline-quotes = 'single'
+docstring-quotes = 'double'
+avoid-escape = false
+
+[tool.ruff.format]
+quote-style = 'single'
+nested-string-quote-style = 'alternating'
