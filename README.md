@@ -41,21 +41,15 @@ set `PLAYWRIGHT_BROWSERS_PATH` to the same directory when installing and running
 uv run python conta_azul_mais_scripts.py --reports customers
 uv run python conta_azul_mais_scripts.py --reports customers cash_flow
 uv run python conta_azul_mais_scripts.py --reports customers cash_flow --table customers=customer_archive --table cash_flow=monthly_cash_flow
-uv run python conta_azul_mais_scripts.py --reports income_statement --report-id income_statement=YOUR_REPORT_ID
-uv run python conta_azul_mais_scripts.py --reports all --report-id detailed_service_report=YOUR_SERVICE_REPORT_ID --report-id income_statement=YOUR_INCOME_STATEMENT_ID
+uv run python conta_azul_mais_scripts.py --reports detailed_service_report income_statement
+uv run python conta_azul_mais_scripts.py --reports all
 uv run python conta_azul_mais_scripts.py --help
 ```
 
-`--reports` selects the collections. `--report` is an alias, and repeated
-report selections are deduplicated. The two generated reports,
-`detailed_service_report` and `income_statement`, require their own
-`--report-id REPORT=ID` when selected explicitly or through `--reports all`.
-Use the identifiers from your account's report-generation requests. Python
-callers can pass `config={'request': {'report_id': 'YOUR_REPORT_ID'}}` or
-override the full request URL.
-
-Without `--reports`, the script runs the five direct exports and any generated
-report supplied with `--report-id`. Use `--table REPORT=TABLE` to set a SQL
+`--reports` selects the collections, including `detailed_service_report` and
+`income_statement`. `--report` is an alias, and repeated report selections are
+deduplicated. Without `--reports`, the script runs the full catalog, as it does
+with `--reports all`. Use `--table REPORT=TABLE` to set a SQL
 destination or processed CSV filename prefix per report. Omitting `--table`
 uses the report's default name. The browser opens visibly by
 default so you can complete any account authentication steps. A failed job gives
