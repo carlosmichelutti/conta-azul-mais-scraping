@@ -106,7 +106,7 @@ REPORTS = {
         'mode': 'generation',
         'request': {
             'method': 'GET',
-            'url': '/contaazul-reports/v1/reports/generation/sales/{report_id}',
+            'url': '/contaazul-reports/v1/reports/generation/sales/8e24dd33-19b7-4f35-9176-012ac0869229',
             'params': {'date_filter_type': 'negotiationEmission'},
         },
         'format': 'csv',
@@ -313,7 +313,7 @@ REPORTS = {
         'mode': 'generation',
         'request': {
             'method': 'GET',
-            'url': '/contaazul-reports/v1/reports/generation/finance_dre/{report_id}',
+            'url': '/contaazul-reports/v1/reports/generation/finance_dre/e5fb0c84-2cd9-11ef-847d-cf7c91459d4e',
             'params': {'date_filter_type': 'competenceDate'},
         },
         'format': 'csv',
@@ -471,7 +471,7 @@ def get_config(report_type: str, config: Mapping | None = None) -> dict:
         config (Mapping | None): Request, reader, column and transformation configuration.
 
     Returns:
-        dict: Independent report configuration with its generation URL resolved.
+        dict: Independent report configuration with overrides applied.
 
     Raises:
         ValueError: If configuration, limits, required fields or report content are invalid.
@@ -480,24 +480,7 @@ def get_config(report_type: str, config: Mapping | None = None) -> dict:
         raise ValueError(
             f'Unknown report: {report_type}. Choices: {", ".join(REPORTS)}'
         )
-    configuration = merge_config(REPORTS[report_type], config or {})
-    request = configuration['request']
-    report_id = request.pop('report_id', None)
-    if '{report_id}' in request['url']:
-        if not report_id:
-            raise ValueError(
-                f'{report_type} requires --report-id {report_type}=ID '
-                'or a generation URL override in Python.'
-            )
-        if not isinstance(report_id, str) or not re.fullmatch(
-            r'[A-Za-z0-9_-]+', report_id
-        ):
-            raise ValueError(
-                f'Invalid report identifier for {report_type}. '
-                'Use letters, digits, hyphens or underscores.'
-            )
-        request['url'] = request['url'].replace('{report_id}', report_id)
-    return configuration
+    return merge_config(REPORTS[report_type], config or {})
 
 
 def retry_operation(
@@ -2452,7 +2435,7 @@ async def run_async_income_statement(
 
 def main(arguments: list[str] | None = None) -> None:
     """
-    Run selected reports or default to reports with all required inputs.
+    Run selected reports or default to the full catalog.
 
     Args:
         arguments (list[str] | None): CLI arguments; None uses the process arguments.
@@ -2471,14 +2454,7 @@ def main(arguments: list[str] | None = None) -> None:
         action='extend',
         nargs='+',
         choices=['all', *REPORTS],
-        help='Space-separated report keys, or all for the full catalog. Defaults to configured reports.',
-    )
-    parser.add_argument(
-        '--report-id',
-        action='append',
-        default=[],
-        metavar='REPORT=ID',
-        help='Identifier for a generated report. Repeat for multiple reports.',
+        help='Space-separated report keys, or all for the full catalog. Defaults to all reports.',
     )
     parser.add_argument(
         '--table',
@@ -2498,55 +2474,26 @@ def main(arguments: list[str] | None = None) -> None:
         help='Optional SQLAlchemy URL; defaults to DATABASE_URL from .env.',
     )
     options = parser.parse_args(arguments)
-    generated = {
-        report_type
-        for report_type, config in REPORTS.items()
-        if '{report_id}' in config.get('request', {}).get('url', '')
-    }
-    report_ids = {}
-    tables = {}
-    for flag, values, allowed, overrides in (
-        ('--report-id', options.report_id, generated, report_ids),
-        ('--table', options.table, REPORTS, tables),
-    ):
-        for entry in values:
-            report_type, separator, value = entry.partition('=')
-            if not separator or not value or report_type not in allowed:
-                parser.error(
-                    f'{flag} requires a valid report key and value joined by =.'
-                )
-            if report_type in overrides:
-                parser.error(f'{flag} was specified more than once for {report_type}.')
-            overrides[report_type] = value
-    if not options.reports:
-        reports = [
-            report_type
-            for report_type in REPORTS
-            if report_type not in generated or report_type in report_ids
-        ]
-    elif 'all' in options.reports:
+    if not options.reports or 'all' in options.reports:
         reports = list(REPORTS)
     else:
         reports = list(dict.fromkeys(options.reports))
-    unselected = (report_ids.keys() | tables.keys()) - set(reports)
-    if unselected:
-        parser.error(
-            f'Options supplied for reports not selected: {", ".join(sorted(unselected))}.'
-        )
-    configs = {}
-    for report_type in reports:
-        config = {}
+    tables = {}
+    for entry in options.table:
+        report_type, separator, table = entry.partition('=')
+        if not separator or report_type not in REPORTS:
+            parser.error('--table requires a valid report key and table joined by =.')
+        if report_type not in reports:
+            parser.error(
+                f'--table was specified for a report not selected: {report_type}.'
+            )
+        if report_type in tables:
+            parser.error(f'--table was specified more than once for {report_type}.')
         try:
-            if report_type in generated:
-                config['request'] = {'report_id': report_ids.get(report_type)}
-                get_config(report_type, config)
-            if report_type in tables:
-                validate_table(tables[report_type])
-                config['table'] = tables[report_type]
+            validate_table(table)
         except ValueError as error:
             parser.error(str(error))
-        if config:
-            configs[report_type] = config
+        tables[report_type] = table
     report_names = '; '.join(
         f'{REPORT_NAMES.get(report_type, report_type)} ({report_type})'
         for report_type in reports
@@ -2563,7 +2510,11 @@ def main(arguments: list[str] | None = None) -> None:
                 generation_timeout=options.generation_timeout,
                 output_dir=options.output_dir,
                 database_url=options.database_url,
-                **({'config': configs[report_type]} if report_type in configs else {}),
+                **(
+                    {'config': {'table': tables[report_type]}}
+                    if report_type in tables
+                    else {}
+                ),
             )
             failed = not result['status'] or failed
     finally:

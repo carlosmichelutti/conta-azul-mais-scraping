@@ -353,9 +353,10 @@ class TestExecution(unittest.TestCase):
             m.collect_report('customers', session=Mock(), customers=[])
 
     def test_supports_configured_collection_modes(self):
-        for report_type, function in [
-            ('customers', 'export_report'),
-            ('income_statement', 'download_report'),
+        for report_type, function, generation_path in [
+            ('customers', 'export_report', None),
+            ('detailed_service_report', 'download_report', 'sales'),
+            ('income_statement', 'download_report', 'finance_dre'),
         ]:
             with (
                 self.subTest(report_type=report_type),
@@ -373,11 +374,6 @@ class TestExecution(unittest.TestCase):
             ):
                 result = m.collect_report(
                     report_type,
-                    config=(
-                        {'request': {'report_id': 'test-income-statement'}}
-                        if report_type == 'income_statement'
-                        else None
-                    ),
                     session=Mock(),
                     customers=[CUSTOMER],
                     timeout=7,
@@ -385,12 +381,11 @@ class TestExecution(unittest.TestCase):
                 )
                 self.assertEqual(len(result), 1)
                 collect.assert_called_once()
-                if report_type == 'income_statement':
+                if generation_path is not None:
                     request.assert_called_once()
-                    self.assertTrue(
-                        request.call_args.kwargs['url'].endswith(
-                            '/test-income-statement'
-                        )
+                    self.assertRegex(
+                        request.call_args.kwargs['url'],
+                        rf'^/contaazul-reports/v1/reports/generation/{generation_path}/[a-f0-9-]+$',
                     )
                     self.assertEqual(poll.call_args.kwargs['generation_timeout'], 17)
 

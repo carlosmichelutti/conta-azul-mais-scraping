@@ -35,33 +35,15 @@ class TestConfiguration(unittest.TestCase):
         self.assertEqual(m.LOGGER.name, 'conta_azul_mais.scraper')
         self.assertFalse(m.LOGGER.propagate)
 
-    def test_missing_report_identifier_has_actionable_error(self):
-        with self.assertRaisesRegex(
-            ValueError, '--report-id detailed_service_report=ID'
-        ):
-            m.get_config('detailed_service_report')
-
-    def test_report_identifier_is_resolved_without_mutating_catalog(self):
-        config = m.get_config(
-            'detailed_service_report', {'request': {'report_id': 'example-report'}}
-        )
-        self.assertTrue(config['request']['url'].endswith('/example-report'))
-        self.assertNotIn('report_id', config['request'])
-        self.assertIn(
-            '{report_id}', m.REPORTS['detailed_service_report']['request']['url']
-        )
-
-    def test_explicit_generation_url_does_not_require_identifier(self):
+    def test_generation_url_override_does_not_mutate_catalog(self):
+        original_url = m.REPORTS['detailed_service_report']['request']['url']
         config = m.get_config(
             'detailed_service_report', {'request': {'url': '/reports/example'}}
         )
         self.assertEqual(config['request']['url'], '/reports/example')
-
-    def test_report_identifier_cannot_change_api_path(self):
-        with self.assertRaises(ValueError):
-            m.get_config(
-                'detailed_service_report', {'request': {'report_id': '../another-path'}}
-            )
+        self.assertEqual(
+            m.get_config('detailed_service_report')['request']['url'], original_url
+        )
 
 
 if __name__ == '__main__':
