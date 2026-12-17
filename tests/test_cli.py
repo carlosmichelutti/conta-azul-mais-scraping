@@ -5,6 +5,10 @@ from unittest.mock import Mock, patch
 from tests._support import m
 
 
+SERVICE_ID = ['--report-id', 'detailed_service_report=test-service']
+INCOME_ID = ['--report-id', 'income_statement=test-income']
+
+
 class TestCLI(unittest.TestCase):
     def test_reports_all_runs_catalog_in_order(self):
         with (
@@ -12,7 +16,7 @@ class TestCLI(unittest.TestCase):
             patch.object(m, 'close_session') as close,
             patch.object(m, 'log_message') as log,
         ):
-            m.main(['--reports', 'all'])
+            m.main(['--reports', 'all', *SERVICE_ID, *INCOME_ID])
         self.assertEqual([call.args[0] for call in run.call_args_list], list(m.REPORTS))
         log.assert_called_once()
         message = log.call_args.args[1]
@@ -35,6 +39,9 @@ class TestCLI(unittest.TestCase):
                     '--reports',
                     'customers',
                     'income_statement',
+                    *INCOME_ID,
+                    '--table',
+                    'customers=customer_archive',
                     '--timeout',
                     '7',
                     '--generation-timeout',
@@ -51,6 +58,11 @@ class TestCLI(unittest.TestCase):
             log.call_args.args[1],
         )
         for call in run.call_args_list:
+            config = (
+                {'table': 'customer_archive'}
+                if call.args[0] == 'customers'
+                else {'request': {'report_id': 'test-income'}}
+            )
             self.assertEqual(
                 call.kwargs,
                 {
@@ -58,17 +70,21 @@ class TestCLI(unittest.TestCase):
                     'generation_timeout': 17,
                     'output_dir': None,
                     'database_url': None,
+                    'config': config,
                 },
             )
 
-    def test_no_selection_runs_all_reports(self):
+    def test_no_selection_runs_direct_exports(self):
         with (
             patch.object(m, 'run_job', return_value={'status': 1}) as run,
             patch.object(m, 'close_session'),
             patch.object(m, 'log_message'),
         ):
             m.main([])
-        self.assertEqual([call.args[0] for call in run.call_args_list], list(m.REPORTS))
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [key for key, config in m.REPORTS.items() if config['mode'] == 'export'],
+        )
 
     def test_repeated_report_option_is_supported(self):
         with (
@@ -76,7 +92,9 @@ class TestCLI(unittest.TestCase):
             patch.object(m, 'close_session'),
             patch.object(m, 'log_message'),
         ):
-            m.main(['--report', 'customers', '--report', 'income_statement'])
+            m.main(
+                ['--report', 'customers', '--report', 'income_statement', *INCOME_ID]
+            )
         self.assertEqual(
             [call.args[0] for call in run.call_args_list],
             ['customers', 'income_statement'],
@@ -96,6 +114,7 @@ class TestCLI(unittest.TestCase):
                     'income_statement',
                     '--reports',
                     'customers',
+                    *INCOME_ID,
                 ]
             )
         self.assertEqual(
@@ -109,7 +128,16 @@ class TestCLI(unittest.TestCase):
             patch.object(m, 'close_session'),
             patch.object(m, 'log_message'),
         ):
-            m.main(['--reports', 'customers', 'all', 'income_statement'])
+            m.main(
+                [
+                    '--reports',
+                    'customers',
+                    'all',
+                    'income_statement',
+                    *SERVICE_ID,
+                    *INCOME_ID,
+                ]
+            )
         self.assertEqual([call.args[0] for call in run.call_args_list], list(m.REPORTS))
 
     def test_all_includes_new_catalog_entries(self):
@@ -119,14 +147,25 @@ class TestCLI(unittest.TestCase):
             patch.object(m, 'close_session'),
             patch.object(m, 'log_message') as log,
         ):
-            m.main(['--reports', 'all'])
+            m.main(['--reports', 'all', *SERVICE_ID, *INCOME_ID])
             self.assertEqual(
                 [call.args[0] for call in run.call_args_list], list(m.REPORTS)
             )
         self.assertIn('new_report (new_report)', log.call_args.args[1])
 
     def test_invalid_or_empty_selection_does_not_run_jobs(self):
-        for arguments in (['--reports', 'unknown'], ['--reports']):
+        for arguments in (
+            ['--reports', 'unknown'],
+            ['--reports'],
+            ['--reports', 'income_statement'],
+            [
+                '--reports',
+                'income_statement',
+                '--report-id',
+                'income_statement=../invalid',
+            ],
+            ['--reports', 'customers', '--table', 'customers=../invalid'],
+        ):
             with (
                 self.subTest(arguments=arguments),
                 patch.object(m, 'run_job', return_value={'status': 1}) as run,

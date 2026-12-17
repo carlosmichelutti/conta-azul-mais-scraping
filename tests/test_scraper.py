@@ -135,10 +135,16 @@ class TestHTTP(unittest.TestCase):
 
     def test_customer_access_replaces_tokens_between_relations(self):
         with requests.Session() as session:
-            session.cookies.set('redirect_token', 'old-token')
+            session.cookies.set('redirect_token', 'old-token', domain='.contaazul.com')
+            session.cookies.set('redirect_token', 'other-token', path='/accountancy')
+            session.cookies.set('auth-token-accountancy', 'office-token')
 
             def login(*args, **kwargs):
                 self.assertNotIn('X-Authorization', session.headers)
+                self.assertNotIn('redirect_token', session.cookies)
+                self.assertEqual(
+                    session.cookies['auth-token-accountancy'], 'office-token'
+                )
                 relation_id = args[1].split('/')[-2]
                 return response(data={'token': f'token-{relation_id}'})
 
@@ -295,17 +301,43 @@ class TestHTTP(unittest.TestCase):
             self.assertEqual(m.download_report('https://download/file'), b'worksheet')
             create.return_value.__exit__.assert_called_once()
 
+    def test_accountancy_requests_clear_customer_authorization(self):
+        for operation in (m.is_session_active, m.collect_customers):
+            with (
+                self.subTest(operation=operation.__name__),
+                requests.Session() as session,
+            ):
+                session.headers['X-Authorization'] = 'customer-token'
+                session.cookies.set('redirect_token', 'customer-token')
+                session.cookies.set('auth-token-accountancy', 'office-token')
+
+                def request(*args, **kwargs):
+                    self.assertNotIn('X-Authorization', session.headers)
+                    self.assertNotIn('redirect_token', session.cookies)
+                    self.assertEqual(
+                        session.cookies['auth-token-accountancy'], 'office-token'
+                    )
+                    return response(200, {'items': []})
+
+                with patch.object(session, 'request', side_effect=request) as send:
+                    operation(session)
+                send.assert_called_once()
+
     def test_paginates_customer_relations(self):
-        session = Mock()
-        session.cookies = {'auth-token-accountancy': 'test-token'}
-        session.request.side_effect = [
-            response(200, {'items': [CUSTOMER]}),
-            response(200, {'items': []}),
-        ]
-        self.assertEqual(
-            m.collect_customers(session, params={'pageSize': 1}), [CUSTOMER]
-        )
-        self.assertEqual(session.request.call_count, 2)
+        with requests.Session() as session:
+            session.cookies.set('auth-token-accountancy', 'test-token')
+            with patch.object(
+                session,
+                'request',
+                side_effect=[
+                    response(200, {'items': [CUSTOMER]}),
+                    response(200, {'items': []}),
+                ],
+            ) as send:
+                self.assertEqual(
+                    m.collect_customers(session, params={'pageSize': 1}), [CUSTOMER]
+                )
+            self.assertEqual(send.call_count, 2)
 
 
 class TestExecution(unittest.TestCase):
@@ -341,6 +373,11 @@ class TestExecution(unittest.TestCase):
             ):
                 result = m.collect_report(
                     report_type,
+                    config=(
+                        {'request': {'report_id': 'test-income-statement'}}
+                        if report_type == 'income_statement'
+                        else None
+                    ),
                     session=Mock(),
                     customers=[CUSTOMER],
                     timeout=7,
@@ -350,6 +387,11 @@ class TestExecution(unittest.TestCase):
                 collect.assert_called_once()
                 if report_type == 'income_statement':
                     request.assert_called_once()
+                    self.assertTrue(
+                        request.call_args.kwargs['url'].endswith(
+                            '/test-income-statement'
+                        )
+                    )
                     self.assertEqual(poll.call_args.kwargs['generation_timeout'], 17)
 
     def test_session_failure_closes_browser(self):

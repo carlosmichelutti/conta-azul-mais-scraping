@@ -10,6 +10,27 @@ from tests._support import m
 
 
 class TestPlaywrightBrowser(unittest.TestCase):
+    def test_missing_chromium_reports_the_cause_without_retrying(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(m, 'state_directory', return_value=Path(temporary)),
+            patch.dict(os.environ, {'CHROMIUM_PATH': ''}),
+            patch.object(m, 'sync_playwright') as start,
+            patch.object(m, 'sleep') as sleep,
+            patch.object(m, 'close_session'),
+        ):
+            launch = start.return_value.__enter__.return_value.chromium.launch_persistent_context
+            launch.side_effect = m.PlaywrightError(
+                "BrowserType.launch_persistent_context: Executable doesn't exist at test-chromium"
+            )
+            result = m.run_job('customers')
+
+        launch.assert_called_once()
+        sleep.assert_not_called()
+        self.assertEqual(result['status'], 0)
+        self.assertIn('test-chromium', result['message'])
+        self.assertIn('uv run playwright install chromium', result['message'])
+
     def test_state_directory_is_inside_project(self):
         self.assertEqual(
             m.state_directory(),

@@ -36,32 +36,32 @@ class TestConfiguration(unittest.TestCase):
         self.assertFalse(m.LOGGER.propagate)
 
     def test_missing_report_identifier_has_actionable_error(self):
-        with patch.dict(os.environ, {'CONTA_AZUL_SERVICE_REPORT_ID': ''}):
-            with self.assertRaisesRegex(ValueError, 'CONTA_AZUL_SERVICE_REPORT_ID'):
-                m.get_config('detailed_service_report')
+        with self.assertRaisesRegex(
+            ValueError, '--report-id detailed_service_report=ID'
+        ):
+            m.get_config('detailed_service_report')
 
     def test_report_identifier_is_resolved_without_mutating_catalog(self):
-        with patch.dict(os.environ, {'CONTA_AZUL_SERVICE_REPORT_ID': 'example-report'}):
-            config = m.get_config('detailed_service_report')
+        config = m.get_config(
+            'detailed_service_report', {'request': {'report_id': 'example-report'}}
+        )
         self.assertTrue(config['request']['url'].endswith('/example-report'))
-        self.assertNotIn('report_id_env', config['request'])
+        self.assertNotIn('report_id', config['request'])
         self.assertIn(
             '{report_id}', m.REPORTS['detailed_service_report']['request']['url']
         )
 
     def test_explicit_generation_url_does_not_require_identifier(self):
-        with patch.dict(os.environ, {'CONTA_AZUL_SERVICE_REPORT_ID': ''}):
-            config = m.get_config(
-                'detailed_service_report', {'request': {'url': '/reports/example'}}
-            )
+        config = m.get_config(
+            'detailed_service_report', {'request': {'url': '/reports/example'}}
+        )
         self.assertEqual(config['request']['url'], '/reports/example')
 
     def test_report_identifier_cannot_change_api_path(self):
-        with patch.dict(
-            os.environ, {'CONTA_AZUL_SERVICE_REPORT_ID': '../another-path'}
-        ):
-            with self.assertRaises(ValueError):
-                m.get_config('detailed_service_report')
+        with self.assertRaises(ValueError):
+            m.get_config(
+                'detailed_service_report', {'request': {'report_id': '../another-path'}}
+            )
 
 
 if __name__ == '__main__':

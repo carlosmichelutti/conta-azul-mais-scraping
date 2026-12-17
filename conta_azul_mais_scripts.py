@@ -21,6 +21,7 @@ from uuid import uuid4
 import polars as pl
 import requests
 from playwright.sync_api import BrowserContext, Page, sync_playwright
+from playwright.sync_api import Error as PlaywrightError
 
 from sqlalchemy import MetaData, Table, create_engine
 
@@ -106,7 +107,6 @@ REPORTS = {
         'request': {
             'method': 'GET',
             'url': '/contaazul-reports/v1/reports/generation/sales/{report_id}',
-            'report_id_env': 'CONTA_AZUL_SERVICE_REPORT_ID',
             'params': {'date_filter_type': 'negotiationEmission'},
         },
         'format': 'csv',
@@ -314,7 +314,6 @@ REPORTS = {
         'request': {
             'method': 'GET',
             'url': '/contaazul-reports/v1/reports/generation/finance_dre/{report_id}',
-            'report_id_env': 'CONTA_AZUL_INCOME_STATEMENT_REPORT_ID',
             'params': {'date_filter_type': 'competenceDate'},
         },
         'format': 'csv',
@@ -483,16 +482,19 @@ def get_config(report_type: str, config: Mapping | None = None) -> dict:
         )
     configuration = merge_config(REPORTS[report_type], config or {})
     request = configuration['request']
-    report_id_env = request.pop('report_id_env', None)
-    if report_id_env and '{report_id}' in request['url']:
-        report_id = os.getenv(report_id_env)
+    report_id = request.pop('report_id', None)
+    if '{report_id}' in request['url']:
         if not report_id:
             raise ValueError(
-                f'Set {report_id_env} in .env or override config["request"]["url"].'
+                f'{report_type} requires --report-id {report_type}=ID '
+                'or a generation URL override in Python.'
             )
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', report_id):
+        if not isinstance(report_id, str) or not re.fullmatch(
+            r'[A-Za-z0-9_-]+', report_id
+        ):
             raise ValueError(
-                f'{report_id_env} must contain a report identifier, without URL characters.'
+                f'Invalid report identifier for {report_type}. '
+                'Use letters, digits, hyphens or underscores.'
             )
         request['url'] = request['url'].replace('{report_id}', report_id)
     return configuration
@@ -665,6 +667,10 @@ def state_directory() -> Path:
     return Path(__file__).resolve().parent / '.local' / 'conta_azul_mais'
 
 
+class BrowserExecutableError(RuntimeError):
+    """The configured Chromium executable is unavailable."""
+
+
 @contextmanager
 def manage_browser(
     *,
@@ -689,6 +695,8 @@ def manage_browser(
 
     Raises:
         ValueError: If configuration, limits, required fields or report content are invalid.
+        BrowserExecutableError: If the Chromium executable is missing.
+        PlaywrightError: If Chromium fails to start for another reason.
     """
     if timeout <= 0:
         raise ValueError('Browser startup timeout must be positive.')
@@ -704,25 +712,39 @@ def manage_browser(
         None, f'Opening Playwright Chromium with persistent profile at {profile}.'
     )
     with sync_playwright() as playwright:
-        context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(profile),
-            executable_path=path,
-            channel='chromium' if path is None else None,
-            headless=headless,
-            no_viewport=True,
-            locale='pt-BR',
-            timezone_id='America/Sao_Paulo',
-            permissions=permissions,
-            timeout=timeout * 1000,
-            args=[
-                '--disable-component-extensions-with-background-pages',
-                '--disable-background-networking',
-                '--disable-notifications',
-                '--start-maximized',
-                '--disable-logging',
-            ],
-            ignore_default_args=['--enable-logging'],
-        )
+        try:
+            context = playwright.chromium.launch_persistent_context(
+                user_data_dir=str(profile),
+                executable_path=path,
+                channel='chromium' if path is None else None,
+                headless=headless,
+                no_viewport=True,
+                locale='pt-BR',
+                timezone_id='America/Sao_Paulo',
+                permissions=permissions,
+                timeout=timeout * 1000,
+                args=[
+                    '--disable-component-extensions-with-background-pages',
+                    '--disable-background-networking',
+                    '--disable-notifications',
+                    '--start-maximized',
+                    '--disable-logging',
+                ],
+                ignore_default_args=['--enable-logging'],
+            )
+        except PlaywrightError as error:
+            detail = describe_error(error)
+            if "executable doesn't exist" in detail.lower():
+                remedy = (
+                    'Check the configured Chromium executable path'
+                    if path
+                    else 'Install Chromium with `uv run playwright install chromium`'
+                )
+                raise BrowserExecutableError(f'{detail}. {remedy}') from error
+            log_message(
+                None, f'Chromium failed to start: {detail}', level=logging.ERROR
+            )
+            raise
         try:
             yield context
         finally:
@@ -905,6 +927,22 @@ def log_in(
             sleep(interval)
 
 
+def clear_customer_authorization(session: requests.Session) -> None:
+    """
+    Clear the selected customer's authorization while preserving the office login.
+
+    Args:
+        session (requests.Session): HTTP session that may hold customer authorization.
+
+    Returns:
+        None: Remove the customer authorization header and redirect cookies if present.
+    """
+    session.headers.pop('X-Authorization', None)
+    for cookie in list(session.cookies):
+        if cookie.name == 'redirect_token':
+            session.cookies.clear(cookie.domain, cookie.path, cookie.name)
+
+
 def is_session_active(session: requests.Session, timeout: float = 90) -> bool:
     """
     Check whether the session is authenticated without following redirects.
@@ -916,6 +954,7 @@ def is_session_active(session: requests.Session, timeout: float = 90) -> bool:
     Returns:
         bool: True when the session check returns HTTP 200.
     """
+    clear_customer_authorization(session)
     response = session.get(
         API_BASE_URL + '/accountancy/rest/logged/user',
         allow_redirects=False,
@@ -1009,6 +1048,7 @@ def collect_customers(
     )
     if filters['pageSize'] < 1:
         raise ValueError('pageSize must be positive.')
+    clear_customer_authorization(session)
     customers = []
     log_message(None, 'Listing customers linked to the account.')
     while True:
@@ -1056,7 +1096,7 @@ def access_customer_account(
     log_message(
         None, f'Selecting access to customer {customer["description"].strip()}.'
     )
-    session.headers.pop('X-Authorization', None)
+    clear_customer_authorization(session)
     response = request_report(
         session,
         API_BASE_URL + f'/accountancy/rest/relation/{customer["relationId"]}/login',
@@ -2206,7 +2246,11 @@ def run_job(
                         context=f'{REPORT_NAMES.get(report_type, report_type)} | {describe_period(start_date, end_date)}',
                     )
                 except Exception as error:
-                    detail = type(error).__name__
+                    detail = (
+                        describe_error(error)
+                        if isinstance(error, BrowserExecutableError)
+                        else type(error).__name__
+                    )
                     if (
                         isinstance(error, PermissionError)
                         and parameters.get('session') is None
@@ -2217,6 +2261,8 @@ def run_job(
                         f'Job {job}: attempt {attempt}/{job_attempts} failed: {detail}.',
                         level=logging.ERROR,
                     )
+                    if isinstance(error, BrowserExecutableError):
+                        break
                     if attempt < job_attempts:
                         sleep(job_interval)
                 else:
@@ -2406,7 +2452,7 @@ async def run_async_income_statement(
 
 def main(arguments: list[str] | None = None) -> None:
     """
-    Run selected datasets from the command line; run the full catalog by default.
+    Run selected reports or default to reports with all required inputs.
 
     Args:
         arguments (list[str] | None): CLI arguments; None uses the process arguments.
@@ -2425,7 +2471,21 @@ def main(arguments: list[str] | None = None) -> None:
         action='extend',
         nargs='+',
         choices=['all', *REPORTS],
-        help='Space-separated report keys, or all for the full catalog. Defaults to all reports.',
+        help='Space-separated report keys, or all for the full catalog. Defaults to configured reports.',
+    )
+    parser.add_argument(
+        '--report-id',
+        action='append',
+        default=[],
+        metavar='REPORT=ID',
+        help='Identifier for a generated report. Repeat for multiple reports.',
+    )
+    parser.add_argument(
+        '--table',
+        action='append',
+        default=[],
+        metavar='REPORT=TABLE',
+        help='Override the destination table or CSV filename prefix for a report.',
     )
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--generation-timeout', type=float, default=300)
@@ -2438,11 +2498,55 @@ def main(arguments: list[str] | None = None) -> None:
         help='Optional SQLAlchemy URL; defaults to DATABASE_URL from .env.',
     )
     options = parser.parse_args(arguments)
-    reports = (
-        list(REPORTS)
-        if not options.reports or 'all' in options.reports
-        else list(dict.fromkeys(options.reports))
-    )
+    generated = {
+        report_type
+        for report_type, config in REPORTS.items()
+        if '{report_id}' in config.get('request', {}).get('url', '')
+    }
+    report_ids = {}
+    tables = {}
+    for flag, values, allowed, overrides in (
+        ('--report-id', options.report_id, generated, report_ids),
+        ('--table', options.table, REPORTS, tables),
+    ):
+        for entry in values:
+            report_type, separator, value = entry.partition('=')
+            if not separator or not value or report_type not in allowed:
+                parser.error(
+                    f'{flag} requires a valid report key and value joined by =.'
+                )
+            if report_type in overrides:
+                parser.error(f'{flag} was specified more than once for {report_type}.')
+            overrides[report_type] = value
+    if not options.reports:
+        reports = [
+            report_type
+            for report_type in REPORTS
+            if report_type not in generated or report_type in report_ids
+        ]
+    elif 'all' in options.reports:
+        reports = list(REPORTS)
+    else:
+        reports = list(dict.fromkeys(options.reports))
+    unselected = (report_ids.keys() | tables.keys()) - set(reports)
+    if unselected:
+        parser.error(
+            f'Options supplied for reports not selected: {", ".join(sorted(unselected))}.'
+        )
+    configs = {}
+    for report_type in reports:
+        config = {}
+        try:
+            if report_type in generated:
+                config['request'] = {'report_id': report_ids.get(report_type)}
+                get_config(report_type, config)
+            if report_type in tables:
+                validate_table(tables[report_type])
+                config['table'] = tables[report_type]
+        except ValueError as error:
+            parser.error(str(error))
+        if config:
+            configs[report_type] = config
     report_names = '; '.join(
         f'{REPORT_NAMES.get(report_type, report_type)} ({report_type})'
         for report_type in reports
@@ -2459,6 +2563,7 @@ def main(arguments: list[str] | None = None) -> None:
                 generation_timeout=options.generation_timeout,
                 output_dir=options.output_dir,
                 database_url=options.database_url,
+                **({'config': configs[report_type]} if report_type in configs else {}),
             )
             failed = not result['status'] or failed
     finally:

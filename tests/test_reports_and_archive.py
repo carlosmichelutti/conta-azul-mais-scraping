@@ -195,6 +195,7 @@ class TestRawArchive(unittest.TestCase):
         ):
             result = m.collect_report(
                 'income_statement',
+                config={'request': {'report_id': 'test-income-statement'}},
                 session=Mock(),
                 customers=[CUSTOMER],
                 downloads_dir=self.root,
